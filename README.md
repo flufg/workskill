@@ -6,7 +6,7 @@ Reusable Codex skills for engineering workflows.
 
 - [`linux-client-whitebox-test-flow`](skills/linux-client-whitebox-test-flow/) — recoverable, auditable Linux client testing with supplemental cycles, release bundles, multi-node Profiles, and checkpointed or continuous authorization.
 - [`linux-client-bug-troubleshooter`](skills/linux-client-bug-troubleshooter/) — evidence-driven Linux client diagnosis from descriptions, screenshots, logs, SSH, or an authorized remote desktop session; produces engineer-facing material checklists, bounded collection scripts, decision-ready solutions, and Bug reports without modifying product code.
-- [`build-client`](skills/build-client/) — explicit-only VMware Workstation and Linux SSH build/test execution with discoverable private, project, or session Profiles; keeps concrete infrastructure and organization build providers outside the public skill.
+- [`build-client`](skills/build-client/) — user-triggered VMware Workstation and Linux SSH build/test execution with discoverable private, project, or session Profiles; keeps concrete infrastructure and organization build providers outside the public skill.
 
 ## Install a skill
 

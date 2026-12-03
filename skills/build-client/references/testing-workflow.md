@@ -13,10 +13,10 @@ artifacts declared by that recipe. If the target component, test type, pass
 threshold, environment, or required capability cannot be determined safely, ask
 the user; do not default to every component or production load.
 
-When the request context identifies exactly one writable test record, write the
-test case before execution and append the result afterward. If it identifies none
-or several, ask the user before choosing or creating a record. Keep routine build
-output separate from the test result.
+Record results in the conversation by default. When the request identifies a
+writable test record, use that destination. If a required decision remains
+unresolved, send a separate interactive prompt rather than burying it in tool logs.
+Keep routine build output separate from the test result.
 
 ## Read-only prerequisites
 
@@ -25,9 +25,11 @@ dependencies, selected recipe/provider, artifact, services, ports, fixtures,
 monitoring access, cleanup plan, and measurable pass criteria. Do not install,
 repair, restart, or mutate anything merely because a prerequisite is missing.
 
-Run the offline Profile check and read-only SSH check. Require exact VMX, host key,
-machine ID, capability, `exitCode=0`, `timedOut=false`, and complete readback. Do
-not claim a queue merely to present available scopes or test choices.
+Require exact identity, applicable capabilities, and complete readback using the
+paired adapter. Use a separate read-only SSH check for first-contact diagnosis.
+Run SSH tests with `--expect-artifact PATH=SHA-256` for each executable they use.
+For a desktop case, recheck the artifact under the same test queue before the
+actual GUI launch.
 
 ## Execute one selected test
 
@@ -48,11 +50,12 @@ cleanup readback, and uncovered risk.
 
 ## Failure handling
 
-Perform read-only diagnosis first: isolate the failed criterion, rank likely
-causes with evidence, and run at most a small number of safe verification reads.
+Isolate the failed criterion and run the smallest useful read-only check. Retry
+after new evidence, a corrected prerequisite, or changed input.
 Product fixes, dependency/configuration changes, fixture mutation, rebuild, or
 retest require authorization unless the original request explicitly included
-them. Stop after three failed repair-and-retry rounds for the same root cause.
+them. Mark a blocked criterion with its missing evidence and finish independent
+checks within the current scope.
 
 The final report identifies the exact candidate, environment, recipe scope,
 evidence, result, cleanup state, remaining risk, and next decision. It never

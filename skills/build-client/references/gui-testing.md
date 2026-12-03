@@ -5,7 +5,10 @@ desktop notification, or another graphical surface.
 
 ## Transport boundary
 
-- Operate graphical programs only in the visible VMware Workstation console.
+- Run terminal commands, log checks, configuration checks, and process inspection
+  over paired SSH. Use the visible VMware Workstation console for graphical
+  launches, desktop actions, and visual assertions. Batch the desktop steps and
+  release input control while waiting for the user's reply.
 - Never use SSH, `nohup`, X forwarding, a synthetic `DISPLAY`, or a remote shell
   to launch the GUI process.
 - Do not substitute Xvfb for a desktop, tray, focus, notification, or rendering
@@ -17,7 +20,7 @@ desktop notification, or another graphical surface.
 Confirm the exact scenario, expected visible assertions, cleanup, and test record.
 Validate the selected Profile, recipe, candidate, artifact hash, VMX identity,
 queue, and prerequisites. Claim the shared queue and issue a fresh GUI receipt
-before opening or changing the guest desktop.
+before opening or changing the guest desktop. Recheck the exact artifact hash after the claim.
 
 If the VM is stopped, start it in GUI mode only for the explicitly requested GUI
 test. If it is running, open the configured Workstation executable and selected
@@ -39,5 +42,5 @@ supplement evidence with read-only exact-process and executable readback after t
 console launch, but must not start, restart, focus, or close the GUI process.
 
 Capture final state and decisive screenshots, perform only test-owned cleanup,
-restore the original power state with soft shutdown only if this test started the
-VM, and release the queue last.
+and release the queue last. An ongoing task can reuse its VM across rounds.
+Restore a task-started VM at closeout using its verified startup boot hash.

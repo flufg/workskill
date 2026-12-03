@@ -1,6 +1,6 @@
 ---
 name: build-client
-description: On explicit user instruction, discover or configure a non-secret paired VMware Workstation and Linux SSH Profile, safely manage VM power, and run an exact private build recipe with queue, identity, receipt, artifact, and power-state evidence. Not for implicit builds, Git publishing, deployment, hard power, or snapshots.
+description: On an explicit Linux-client request such as 「调试一下」, build affected recipe scopes and verify the changed behavior on a VMware/SSH debug VM. Supports bounded SSH terminal actions, build evidence, and VM lifecycle with privately configured Profiles and recipes.
 ---
 
 # Build Client
@@ -20,9 +20,24 @@ Build and test authorization never authorizes commit, amend, rebase, tag, push,
 release, deployment, hard stop, snapshot, unrelated restart, dependency install,
 or configuration repair. Ask again immediately before any later Git push.
 
-A build may start a stopped VM only for the requested action and must restore the
-original stopped state with a verified soft shutdown. Leave an initially running
-VM running.
+A one-shot operation restores a VM that it starts by verified soft shutdown.
+Use `--keep-running` for a continuing task and record the startup boot hash to
+guard its eventual closeout. An initially running VM stays available.
+
+## Debug the current change
+
+When 「调试一下」 requests execution in an active Linux client task, inspect the
+current change and its direct dependencies, pick the matching declared recipe
+scopes, build the affected binaries, then verify the changed behavior with those
+binaries. Use the source manifest and bind tests to the build's artifact hashes.
+Ask only about scope or environment decisions that materially affect the result.
+Use one clear interactive prompt for a required decision. Continue independent
+verification while a decision is pending.
+
+Start with the target behavior and pass criteria. Diagnose only failures that
+affect the selected result or block safe execution. Retry after a changed input,
+corrected prerequisite, or new evidence. Record a blocked check and proceed with
+other authorized checks that can run independently.
 
 ## Resolve the environment before connecting
 
@@ -135,10 +150,10 @@ Continue only on exact host-key and machine identity, `exitCode=0`,
 
 ## Execute
 
-Immediately before a remote side effect, reconfirm the explicit action and run:
+Use the explicit request and resolved recipe to run the selected build:
 
 ```powershell
-python '<skill-directory>\scripts\vmware-client.py' --binding-id '<binding-id>' --project-root '<project-root>' vm-build '<declared-scope>'
+python '<skill-directory>\scripts\vmware-client.py' --binding-id '<binding-id>' --project-root '<project-root>' vm-build '<declared-scope>' --source-manifest '<manifest-file>' --keep-running
 ```
 
 The adapter holds the host lifecycle queue across power-on, SSH readiness, the
@@ -146,6 +161,19 @@ remote queue and fresh receipt, provider execution, artifact and identity
 readback, and restoration of the original power state. Never steal a queue, delete
 an unreadable claim, weaken host-key checking, reuse a stale receipt, or infer
 success from stdout or an existing artifact.
+
+For terminal commands, use the bounded SSH entry point. Run setup, log reads,
+process checks, and other terminal steps here, then use the visible console for
+actual desktop interaction and visual assertions.
+
+```powershell
+python '<skill-directory>\scripts\vmware-client.py' --binding-id '<binding-id>' --project-root '<project-root>' vm-run --script '<script-file>' --expect-artifact '<remote-binary>=<sha256>' --keep-running
+```
+
+Use the actual build's executable path and SHA-256 for the test. For diagnostics
+that do not use a build artifact, omit `--expect-artifact`. When the task closes,
+use `vm-stop --expected-boot-id-sha256 '<startup-hash>'` only with the startup
+receipt from the task that started the VM.
 
 Standalone `vm-start`, `vm-stop`, `vm-restart`, and initialization still require
 an explicit request naming that operation. `vm-stop` is soft only; restart is
