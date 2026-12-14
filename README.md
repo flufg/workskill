@@ -7,6 +7,11 @@ Reusable Codex skills for engineering workflows.
 - [`linux-client-whitebox-test-flow`](skills/linux-client-whitebox-test-flow/) — recoverable, auditable Linux client testing with supplemental cycles, release bundles, multi-node Profiles, and checkpointed or continuous authorization.
 - [`linux-client-bug-troubleshooter`](skills/linux-client-bug-troubleshooter/) — evidence-driven Linux client diagnosis from descriptions, screenshots, logs, SSH, or an authorized remote desktop session; produces engineer-facing material checklists, bounded collection scripts, decision-ready solutions, and Bug reports without modifying product code.
 - [`build-client`](skills/build-client/) — user-triggered VMware Workstation and Linux SSH build/test execution with discoverable private, project, or session Profiles; keeps concrete infrastructure and organization build providers outside the public skill.
+- [`linux-client-request-analyzer`](skills/linux-client-request-analyzer/) — turn requirements into a traceable Linux client module breakdown, platform matrix, and architecture and scenario diagrams.
+- [`linux-client-newmodule-implementer`](skills/linux-client-newmodule-implementer/) — implement a new Linux client module from an approved design using the target repository’s build and deployment conventions.
+- [`linux-client-mod-modifier`](skills/linux-client-mod-modifier/) — change an existing Linux client module with targeted verification of compatibility and behavior.
+- [`linux-client-test-engineer`](skills/linux-client-test-engineer/) — develop and run reproducible module-level unit, stress, and performance tests.
+- [`code-walkthrough`](skills/code-walkthrough/) — explain a specific change interactively by following its actual call paths through the source.
 
 ## Install a skill
 
@@ -44,6 +49,7 @@ docs/        Human-oriented design and usage notes
 - [Linux client white-box test flow](docs/linux-client-whitebox-test-flow.md)
 - [Linux client Bug troubleshooting](docs/linux-client-bug-troubleshooter.md)
 - [Build client](docs/build-client.md)
+- [Linux client development and code walkthrough](docs/linux-client-development.md)
 
 ## License
 

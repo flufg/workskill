@@ -1,0 +1,26 @@
+{
+  "skill_name": "linux-client-mod-modifier",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "按方案修改现有 Linux agent：新增 server_url 配置并支持热加载，旧配置没有该字段时继续使用原地址。改吧。",
+      "expected_output": "先定位配置解析、默认值、热加载线程、调用者和测试；保持旧配置兼容，处理并发与失败回滚；范围清楚时直接实施并构建测试。",
+      "files": [],
+      "expectations": []
+    },
+    {
+      "id": 2,
+      "prompt": "修改 libcollector.so 的事件结构体，增加容器 ID 字段，但不能影响旧插件。",
+      "expected_output": "识别公共 ABI 风险，检查结构体布局、版本/大小字段、SONAME 和消费者；提出兼容扩展或版本化方案，在高影响选择未明确时等待确认。",
+      "files": [],
+      "expectations": []
+    },
+    {
+      "id": 3,
+      "prompt": "现有 eBPF 网络模块在 5.4 内核加载失败，请按设计改成兼容 4.19 到 6.6，并更新 rpm 包。",
+      "expected_output": "检查真实 verifier/加载日志、BTF/helper/attach 点和现有降级路径；修改 BPF、加载器、权限与 rpm 脚本；区分编译、静态检查和需要权限的运行验证。",
+      "files": [],
+      "expectations": []
+    }
+  ]
+}

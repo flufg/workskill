@@ -1,0 +1,4 @@
+interface:
+  display_name: "Linux 客户端新模块实现"
+  short_description: "按详细设计生成可构建、可验证的 Linux 客户端新模块"
+  default_prompt: "使用 $linux-client-newmodule-implementer 按详细设计实现一个 Linux 客户端新模块并完成构建验证。"

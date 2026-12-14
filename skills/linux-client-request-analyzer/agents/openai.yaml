@@ -1,0 +1,4 @@
+interface:
+  display_name: "Linux 客户端需求分析"
+  short_description: "分析需求并拆分 Linux 客户端模块、平台边界与架构"
+  default_prompt: "Use $linux-client-request-analyzer to analyze this requirement and identify the Linux client modules, platform constraints, and architecture changes."
