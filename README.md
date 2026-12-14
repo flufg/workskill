@@ -1,6 +1,6 @@
 # workskill
 
-Reusable Codex skills for engineering workflows.
+Reusable Codex skills for engineering workflows and structured discussions.
 
 ## Skills
 
@@ -12,6 +12,7 @@ Reusable Codex skills for engineering workflows.
 - [`linux-client-mod-modifier`](skills/linux-client-mod-modifier/) — change an existing Linux client module with targeted verification of compatibility and behavior.
 - [`linux-client-test-engineer`](skills/linux-client-test-engineer/) — develop and run reproducible module-level unit, stress, and performance tests.
 - [`code-walkthrough`](skills/code-walkthrough/) — explain a specific change interactively by following its actual call paths through the source.
+- [`inner-knights-roundtable`](skills/inner-knights-roundtable/) — explore a question through contrasting perspectives, round summaries, and a final map of the discussion.
 
 ## Install a skill
 
@@ -33,6 +34,8 @@ Each skill documents its own environment boundary:
 - `build-client` discovers saved environment Profiles, asks before persisting a
   newly supplied environment, and treats identity drift as a hard stop rather
   than silently replacing the binding.
+- `inner-knights-roundtable` keeps optional preferences in a Git-ignored local
+  directory. The moderator can run the discussion with a single agent.
 
 Never commit secrets, customer access details, diagnostic evidence, or private
 infrastructure data to this repository.
@@ -50,6 +53,7 @@ docs/        Human-oriented design and usage notes
 - [Linux client Bug troubleshooting](docs/linux-client-bug-troubleshooter.md)
 - [Build client](docs/build-client.md)
 - [Linux client development and code walkthrough](docs/linux-client-development.md)
+- [Roundtable discussions](docs/inner-knights-roundtable.md)
 
 ## License
 
