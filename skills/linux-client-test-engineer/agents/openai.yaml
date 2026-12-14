@@ -1,0 +1,4 @@
+interface:
+  display_name: "Linux 客户端测试工程"
+  short_description: "设计并执行单元、压力和性能测试，生成可复现的测试报告"
+  default_prompt: "使用 $linux-client-test-engineer 为这个 Linux 客户端模块补齐单元测试和压力性能测试。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "代码改动导读"
+  short_description: "从可观察场景出发，沿真实调用链逐轮讲解本次代码改动与验证结果"
+  default_prompt: "使用 $code-walkthrough 带我沿源码调用链过一遍本次改动。"
