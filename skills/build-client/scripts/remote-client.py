@@ -14,11 +14,12 @@ import re
 import shlex
 import socket
 import sys
+import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 try:
@@ -28,6 +29,37 @@ except ImportError:
 
 
 SKILL_DIR = Path(__file__).resolve().parent.parent
+GUEST_SCRIPT_MAX_BYTES = 64 * 1024
+
+GUEST_SHELL_COMMAND = r"""
+IFS= read -r -d '' guest_script || :
+received_hash=$(printf '%s' "$guest_script" | sha256sum)
+if [[ "${received_hash%% *}" != "$1" ]]; then
+    printf 'ERROR: guest script SHA-256 mismatch\n' >&2
+    exit 1
+fi
+shift
+verify_artifacts() {
+    local path expected observed
+    while (( $# )); do
+        path="$1" expected="$2"
+        shift 2
+        if [[ ! -f "$path" || ! -s "$path" || ! -x "$path" || -L "$path" ]]; then
+            printf 'ERROR: expected executable artifact is unavailable: %s\n' "$path" >&2
+            return 1
+        fi
+        observed=$(sha256sum -- "$path")
+        if [[ "${observed%% *}" != "$expected" ]]; then
+            printf 'ERROR: artifact SHA-256 does not match this build: %s\n' "$path" >&2
+            return 1
+        fi
+    done
+}
+verify_artifacts "$@"
+exec </dev/null
+(set --; eval "$guest_script")
+verify_artifacts "$@"
+""".strip()
 FORBIDDEN_SECRET_KEYS = {
     "password",
     "passphrase",
@@ -58,10 +90,128 @@ class CommandResult:
     timed_out: bool
     stdout: str
     stderr: str
+    exit_status_received: bool | None = None
 
     @property
     def ok(self) -> bool:
         return self.exit_code == 0 and not self.timed_out
+
+    @property
+    def terminal_observed(self) -> bool:
+        if self.exit_status_received is not None:
+            return self.exit_status_received
+        return self.exit_code >= 0 and not self.timed_out
+
+
+@dataclass(frozen=True)
+class GuestScript:
+    name: str
+    contents: str
+    timeout_seconds: int
+    artifacts: tuple[tuple[str, str], ...] = ()
+
+    def receipt_action(self) -> dict[str, Any]:
+        action = {
+            "scope": "guest-script",
+            "scriptName": self.name,
+            "scriptSha256": hashlib.sha256(self.contents.encode("utf-8")).hexdigest(),
+            "timeoutSeconds": self.timeout_seconds,
+        }
+        if self.artifacts:
+            action["expectedArtifacts"] = [
+                {"path": path, "sha256": sha256} for path, sha256 in self.artifacts
+            ]
+        return action
+
+def valid_sha256(value: Any) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+def canonical_posix_path(value: Any) -> PurePosixPath:
+    if not isinstance(value, str) or any(ord(char) < 32 or char == "\\" for char in value):
+        fail("expected a canonical POSIX file path")
+    path = PurePosixPath(value)
+    if path.as_posix() != value or not path.name or ".." in path.parts:
+        fail(f"invalid canonical file path: {value}")
+    return path
+
+def parse_artifact_expectations(values: tuple[str, ...]) -> tuple[tuple[str, str], ...]:
+    expected: dict[str, str] = {}
+    for value in values:
+        raw_path, _, checksum = value.rpartition("=")
+        path = canonical_posix_path(raw_path)
+        if not path.is_absolute() or not valid_sha256(checksum):
+            fail("--expect-artifact requires <absolute-remote-binary>=<lowercase SHA-256>")
+        if raw_path in expected and expected[raw_path] != checksum:
+            fail(f"conflicting artifact hashes for {raw_path}")
+        expected[raw_path] = checksum
+    return tuple(expected.items())
+
+def load_guest_script(
+    path: Path, timeout_seconds: int, maximum_seconds: int, artifacts: tuple[str, ...] = (),
+) -> GuestScript:
+    if not 1 <= timeout_seconds <= maximum_seconds:
+        fail(f"guest script timeout must be between 1 and {maximum_seconds} seconds")
+    if not path.is_file():
+        fail(f"guest script must be a regular file: {path}")
+    try:
+        with path.open("rb") as source:
+            data = source.read(GUEST_SCRIPT_MAX_BYTES + 1)
+        contents = data.decode("utf-8-sig").replace("\r\n", "\n")
+    except (OSError, UnicodeDecodeError):
+        fail(f"cannot read guest script as UTF-8: {path}")
+    if len(data) > GUEST_SCRIPT_MAX_BYTES or not contents.strip() or "\x00" in contents or "\r" in contents:
+        fail("guest script must contain 1 to 65536 bytes of nonempty UTF-8 shell text")
+    return GuestScript(path.name, contents, timeout_seconds, parse_artifact_expectations(artifacts))
+
+
+@dataclass(frozen=True)
+class SourceManifest:
+    files: tuple[tuple[str, str | None], ...]
+    candidate_commit: str | None
+
+    def sha256(self) -> str:
+        return canonical_sha256({"files": self.files, "candidateCommit": self.candidate_commit})
+
+    def receipt(self) -> dict[str, Any]:
+        return {"sha256": self.sha256(), "fileCount": len(self.files), "candidateCommit": self.candidate_commit}
+
+    def wrap(self, provider: str) -> str:
+        checks = ["set -eo pipefail", "verify_source_inputs() {"]
+        for path, expected in self.files:
+            target = shlex.quote(path)
+            if expected is None:
+                checks.append(f"    [[ ! -e {target} && ! -L {target} ]] || {{ printf 'source must be absent: %s\\n' {target} >&2; return 1; }}")
+            else:
+                checks.append(f"    observed=$(sha256sum -- {target} | awk '{{print $1}}') || return 1")
+                checks.append(f"    [[ $observed == {expected} ]] || {{ printf 'source SHA-256 mismatch: %s\\n' {target} >&2; return 1; }}")
+        checks.extend(("}", "verify_source_inputs", "(", provider, ")", "verify_source_inputs"))
+        checks.append(f"printf '==> SOURCE_MANIFEST_READBACK sha256=%s\\n' {self.sha256()}")
+        return "\n".join(checks) + "\n"
+
+
+def load_source_manifest(path: Path) -> SourceManifest:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        fail(f"cannot read source manifest: {exc}")
+    if not isinstance(data, dict) or data.keys() - {"files", "candidateCommit"}:
+        fail("source manifest requires files and an optional candidateCommit")
+    entries = data.get("files")
+    if not isinstance(entries, list) or not entries:
+        fail("source manifest requires a nonempty files list")
+    commit = data.get("candidateCommit")
+    if commit is not None and (not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", commit)):
+        fail("source manifest candidateCommit must be a full Git commit SHA")
+    files: dict[str, str | None] = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.keys() != {"path", "sha256"}:
+            fail("each source entry requires path and sha256")
+        target = canonical_posix_path(entry["path"])
+        checksum = entry["sha256"]
+        if not target.is_absolute() or str(target) in files or (checksum is not None and not valid_sha256(checksum)):
+            fail(f"invalid or duplicate source manifest entry: {target}")
+        files[str(target)] = checksum
+    return SourceManifest(tuple(sorted(files.items())), commit)
 
 
 def fail(message: str) -> "None":
@@ -343,49 +493,95 @@ def run_remote(
     stdin_text: str | None = None,
     emit: bool = False,
 ) -> CommandResult:
-    stdin, stdout, _stderr = client.exec_command(command)
-    channel = stdout.channel
-    if stdin_text is not None:
-        stdin.write(stdin_text)
-        stdin.flush()
-    channel.shutdown_write()
-
+    deadline = time.monotonic() + timeout_seconds
+    done = threading.Event()
+    cancelled = threading.Event()
     out = bytearray()
     err = bytearray()
-    deadline = time.monotonic() + timeout_seconds
-    timed_out = False
-    exit_code = 124
-    while True:
-        emitted = False
-        while channel.recv_ready():
-            chunk = channel.recv(65536)
-            out.extend(chunk)
-            if emit:
-                sys.stdout.buffer.write(chunk)
-                sys.stdout.buffer.flush()
-            emitted = True
-        while channel.recv_stderr_ready():
-            chunk = channel.recv_stderr(65536)
-            err.extend(chunk)
-            if emit:
-                sys.stderr.buffer.write(chunk)
-                sys.stderr.buffer.flush()
-            emitted = True
-        if channel.exit_status_ready() and not channel.recv_ready() and not channel.recv_stderr_ready():
-            exit_code = channel.recv_exit_status()
-            break
-        if time.monotonic() >= deadline:
-            timed_out = True
+    channels: list[Any] = []
+    outcomes: list[CommandResult | BaseException] = []
+
+    def result(exit_code: int, timed_out: bool, received: bool) -> CommandResult:
+        return CommandResult(
+            exit_code, timed_out, out.decode("utf-8", errors="replace"),
+            err.decode("utf-8", errors="replace"), received,
+        )
+
+    def remaining() -> float:
+        seconds = deadline - time.monotonic()
+        if seconds <= 0 or cancelled.is_set():
+            raise TimeoutError("SSH command deadline expired")
+        return seconds
+
+    def close_channel(channel: Any) -> None:
+        try:
             channel.close()
-            break
-        if not emitted:
-            time.sleep(0.05)
-    return CommandResult(
-        exit_code=exit_code,
-        timed_out=timed_out,
-        stdout=out.decode("utf-8", errors="replace"),
-        stderr=err.decode("utf-8", errors="replace"),
-    )
+        except Exception:
+            pass
+
+    def receive(channel: Any) -> CommandResult:
+        while True:
+            seconds = remaining()
+            if channel.recv_ready():
+                chunk = channel.recv(65536)
+                out.extend(chunk)
+                if emit:
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.buffer.flush()
+            if channel.recv_stderr_ready():
+                chunk = channel.recv_stderr(65536)
+                err.extend(chunk)
+                if emit:
+                    sys.stderr.buffer.write(chunk)
+                    sys.stderr.buffer.flush()
+            remaining()
+            if not channel.recv_ready() and not channel.recv_stderr_ready():
+                if channel.exit_status_ready():
+                    exit_code = channel.recv_exit_status()
+                    return result(exit_code, False, exit_code >= 0)
+                cancelled.wait(min(0.05, seconds))
+
+    def execute() -> None:
+        channel = None
+        try:
+            channel = client.get_transport().open_session(timeout=remaining())
+            channels.append(channel)
+            channel.settimeout(remaining())
+            channel.exec_command(command)
+            if stdin_text is not None:
+                channel.settimeout(remaining())
+                channel.sendall(stdin_text.encode("utf-8"))
+            remaining()
+            channel.shutdown_write()
+            outcomes.append(receive(channel))
+        except TimeoutError:
+            outcomes.append(result(124, True, False))
+        except BaseException as exc:
+            outcomes.append(exc)
+        finally:
+            done.set()
+            if channel is not None:
+                close_channel(channel)
+
+    def cancel() -> None:
+        cancelled.set()
+        if channels:
+            threading.Thread(target=close_channel, args=(channels[0],), daemon=True).start()
+
+    # Paramiko's exec acknowledgment can block independently of the channel's I/O timeout.
+    threading.Thread(target=execute, daemon=True).start()
+    try:
+        finished = done.wait(max(0, deadline - time.monotonic()))
+    except BaseException:
+        cancel()
+        raise
+    if not finished:
+        cancel()
+        return result(124, True, False)
+    outcome = outcomes[0]
+    if isinstance(outcome, BaseException):
+        raise outcome
+    return outcome
 
 
 def setup(profile: dict[str, Any]) -> int:
@@ -475,6 +671,9 @@ if [ -r /etc/machine-id ]; then cat /etc/machine-id
 elif [ -r /var/lib/dbus/machine-id ]; then cat /var/lib/dbus/machine-id
 else exit 31
 fi
+if [ -r /proc/sys/kernel/random/boot_id ]; then
+    printf 'boot_id='; cat /proc/sys/kernel/random/boot_id
+fi
 printf 'os='; uname -s
 printf 'kernel='; uname -r
 printf 'arch='; uname -m
@@ -532,6 +731,10 @@ def preflight(client: Any, profile: dict[str, Any]) -> dict[str, Any]:
             "machine identity changed: expected "
             f"{expected_machine_id}, got {machine_id_sha256}"
         )
+    boot_id = values.get("boot_id", "")
+    boot_id_sha256 = None
+    if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", boot_id):
+        boot_id_sha256 = hashlib.sha256(boot_id.encode("ascii")).hexdigest()
     return {
         "ok": True,
         "exitCode": result.exit_code,
@@ -539,6 +742,7 @@ def preflight(client: Any, profile: dict[str, Any]) -> dict[str, Any]:
         "identity": {
             "hostKeySha256": host_key,
             "machineIdSha256": machine_id_sha256,
+            "bootIdSha256": boot_id_sha256,
             "hostnameSha256": hashlib.sha256(
                 values["hostname"].encode("utf-8")
             ).hexdigest(),
@@ -615,21 +819,6 @@ def claim_local_queue(
     while True:
         try:
             claim_dir.mkdir()
-            owner = {
-                "runId": run_id,
-                "pid": os.getpid(),
-                "queueResource": profile["queue_resource"],
-                "claimedAt": datetime.now(timezone.utc).isoformat(),
-            }
-            owner_file.write_text(
-                json.dumps(owner, ensure_ascii=False, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
-            print(
-                f"==> HOST_QUEUE_CLAIMED resource={profile['queue_resource']} "
-                f"requester={run_id}"
-            )
-            return {**status, "claimed": True, "owner": owner}
         except FileExistsError:
             if time.monotonic() >= deadline:
                 current = local_queue_status(profile)
@@ -638,14 +827,32 @@ def claim_local_queue(
                     f"owner={current['owner']}; do not steal or delete the claim"
                 )
             time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
+            continue
         except OSError as exc:
-            try:
-                if owner_file.exists():
-                    owner_file.unlink()
-                claim_dir.rmdir()
-            except OSError:
-                pass
             fail(f"host queue claim failed: {exc}")
+        break
+
+    owner = {
+        "runId": run_id,
+        "pid": os.getpid(),
+        "queueResource": profile["queue_resource"],
+        "claimedAt": datetime.now(timezone.utc).isoformat(),
+    }
+    created_owner = False
+    try:
+        with owner_file.open("x", encoding="utf-8") as stream:
+            created_owner = True
+            stream.write(json.dumps(owner, ensure_ascii=False, sort_keys=True) + "\n")
+    except BaseException:
+        try:
+            if created_owner:
+                owner_file.unlink()
+            claim_dir.rmdir()
+        except OSError:
+            pass
+        raise
+    print(f"==> HOST_QUEUE_CLAIMED resource={profile['queue_resource']} requester={run_id}")
+    return {**status, "claimed": True, "owner": owner}
 
 
 def release_local_queue(profile: dict[str, Any], run_id: str) -> dict[str, Any]:
@@ -658,6 +865,8 @@ def release_local_queue(profile: dict[str, Any], run_id: str) -> dict[str, Any]:
         owner = json.loads(owner_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         return {"released": False, "error": f"cannot read queue owner: {exc}"}
+    if not isinstance(owner, dict):
+        return {"released": False, "error": "queue owner record is not an object"}
     if owner.get("runId") != run_id:
         return {
             "released": False,
@@ -698,18 +907,48 @@ def check(profile: dict[str, Any], profile_path: Path) -> int:
     return 0
 
 
-def claim_queue(client: Any, profile: dict[str, Any], run_id: str) -> dict[str, Any]:
+def locked_queue_command(profile: dict[str, Any], body: str, *, busy_exit: int = 79) -> str:
     queue_hash = hashlib.sha256(
         profile["queue_resource"].encode("utf-8")
     ).hexdigest()
-    command = (
+    return (
         "set -eu; umask 077; base=\"$HOME/.cache/build-client/queues\"; "
+        "command -v flock >/dev/null || { printf 'flock is required\\n' >&2; exit 78; }; "
         "mkdir -p -- \"$base\"; "
         f"claim=\"$base/{queue_hash}.claim\"; "
-        "if mkdir -- \"$claim\" 2>/dev/null; then "
-        f"printf '%s\\n' {shlex.quote(run_id)} >\"$claim/owner\"; "
-        "printf 'claimed\\n'; exit 0; fi; "
-        "printf 'busy\\n' >&2; exit 75"
+        "owner=\"$claim/owner\"; protocol=\"$claim/protocol\"; "
+        f"exec 9>>\"$base/{queue_hash}.lock\"; "
+        f"flock -n 9 || exit {busy_exit}; " + body
+    )
+
+def owned_queue_check(run_id: str) -> str:
+    return (
+        '[ -d "$claim" ] && [ ! -L "$claim" ] && [ -f "$owner" ] && [ ! -L "$owner" ] || exit 76; '
+        f'[ "$(cat -- "$owner")" = {shlex.quote(run_id)} ] || exit 77; '
+        '[ -f "$protocol" ] && [ ! -L "$protocol" ] && [ "$(cat -- "$protocol")" = flock-v1 ] || exit 81; '
+    )
+
+def claim_cancellation_path(run_id: str) -> str:
+    return f'$claim.cancelled-{hashlib.sha256(run_id.encode("utf-8")).hexdigest()}'
+
+
+def claim_queue(client: Any, profile: dict[str, Any], run_id: str) -> dict[str, Any]:
+    queue_hash = hashlib.sha256(profile["queue_resource"].encode("utf-8")).hexdigest()
+    requester = shlex.quote(run_id)
+    command = locked_queue_command(
+        profile,
+        f'[ ! -e "{claim_cancellation_path(run_id)}" ] || exit 80; '
+        'if [ -e "$claim" ] || [ -L "$claim" ]; then '
+        f'  [ -f "$owner" ] && [ ! -L "$owner" ] && [ "$(cat -- "$owner")" = {requester} ] || exit 75; '
+        'else '
+        '  pending="$(mktemp -d -- "$claim.pending.XXXXXX")"; '
+        '''  trap 'rm -f -- "$pending/owner" "$pending/protocol"; rmdir -- "$pending" 2>/dev/null || :' 0; '''
+        f'  printf \'%s\\n\' {requester} >"$pending/owner"; '
+        "  printf 'flock-v1\\n' >\"$pending/protocol\"; "
+        '  mv -nT -- "$pending" "$claim"; '
+        'fi; '
+        + owned_queue_check(run_id) + "printf 'claimed\\n'",
+        busy_exit=75,
     )
     wait_seconds = profile["timeouts"]["queue_wait_seconds"]
     deadline = time.monotonic() + wait_seconds
@@ -734,9 +973,11 @@ def claim_queue(client: Any, profile: dict[str, Any], run_id: str) -> dict[str, 
                 "claimKeySha256": queue_hash,
             }
         if result.exit_code != 75 or result.timed_out:
+            detail = result.stderr.strip()
             fail(
                 "queue claim failed: "
                 f"exitCode={result.exit_code}, timedOut={str(result.timed_out).lower()}"
+                + (f", stderr={detail}" if detail else "")
             )
         if time.monotonic() >= deadline:
             fail(
@@ -746,17 +987,19 @@ def claim_queue(client: Any, profile: dict[str, Any], run_id: str) -> dict[str, 
         time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
 
 
-def release_queue(client: Any, profile: dict[str, Any], run_id: str) -> dict[str, Any]:
-    queue_hash = hashlib.sha256(
-        profile["queue_resource"].encode("utf-8")
-    ).hexdigest()
-    command = (
-        "set -eu; "
-        f"claim=\"$HOME/.cache/build-client/queues/{queue_hash}.claim\"; "
-        "owner=\"$claim/owner\"; "
-        "[ -f \"$owner\" ] || exit 76; "
-        f"[ \"$(cat \"$owner\")\" = {shlex.quote(run_id)} ] || exit 77; "
-        "rm -f -- \"$owner\"; rmdir -- \"$claim\"; printf 'released\\n'"
+def release_queue(
+    client: Any, profile: dict[str, Any], run_id: str, *, cancel_claim: bool = False,
+) -> dict[str, Any]:
+    marker = claim_cancellation_path(run_id)
+    cancel = f'[ ! -L "{marker}" ] || exit 76; [ -d "{marker}" ] || mkdir -- "{marker}"; ' if cancel_claim else ""
+    command = locked_queue_command(
+        profile,
+        cancel + 'if [ ! -e "$claim" ] && [ ! -L "$claim" ]; then printf \'absent\\n\'; exit 0; fi; '
+        + owned_queue_check(run_id)
+        + 'released="$(mktemp -d -- "$claim.released.XXXXXX")"; '
+        'mv -T -- "$claim" "$released"; '
+        'rm -f -- "$released/owner" "$released/protocol"; rmdir -- "$released"; '
+        "printf 'released\\n'",
     )
     result = run_remote(
         client,
@@ -771,9 +1014,33 @@ def release_queue(client: Any, profile: dict[str, Any], run_id: str) -> dict[str
         )
     return {
         "released": released,
+        "busy": result.exit_code == 79 and not result.timed_out,
+        "ownerMismatch": result.exit_code == 77 and not result.timed_out,
         "exitCode": result.exit_code,
         "timedOut": result.timed_out,
     }
+
+
+def recover_queue(profile: dict[str, Any], profile_path: Path, owner_run_id: str) -> int:
+    if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", owner_run_id):
+        fail("queue recovery requires the exact run ID printed by the interrupted operation")
+    status = profile_status(profile, profile_path)
+    if not status["selectedProfileReady"]:
+        print(json.dumps(status, ensure_ascii=False, indent=2))
+        return 2
+    run_id = str(uuid.uuid4())
+    claim_local_queue(profile, run_id)
+    try:
+        client = connect_with_key(profile)
+        try:
+            preflight(client, profile)
+            remote_release = release_queue(client, profile, owner_run_id, cancel_claim=True)
+            print(json.dumps({"ownerRunId": owner_run_id, "queueRelease": remote_release}, ensure_ascii=False))
+        finally:
+            client.close()
+    finally:
+        release = release_local_queue(profile, run_id)
+    return 0 if remote_release["released"] and release["released"] else 1
 
 
 def make_receipt(
@@ -835,19 +1102,37 @@ def build(
     scope: str,
     *,
     host_queue_context: dict[str, Any] | None = None,
+    connected_client: Any | None = None,
+    guest_script: GuestScript | None = None,
+    source_manifest: SourceManifest | None = None,
 ) -> int:
-    scope_contract = recipe.get("scopes", {}).get(scope)
-    if not isinstance(scope_contract, dict):
-        fail(f"scope '{scope}' is not declared by the selected build recipe")
-    if scope_contract.get("execution") != "remote-non-gui":
-        fail("the SSH build adapter accepts only remote-non-gui scopes")
-    try:
-        provider_path = PM.require_provider(recipe, recipe_path)
-    except PM.ProfileError as exc:
-        fail(f"invalid build provider reference: {exc}")
-    script = provider_path.read_text(encoding="utf-8")
     recipe_sha256 = PM.canonical_sha256(recipe)
-    provider_sha256 = hashlib.sha256(script.encode("utf-8")).hexdigest()
+    provider_sha256 = None
+    if guest_script is None:
+        scope_contract = recipe.get("scopes", {}).get(scope)
+        if not isinstance(scope_contract, dict):
+            fail(f"scope '{scope}' is not declared by the selected build recipe")
+        if scope_contract.get("execution") != "remote-non-gui":
+            fail("the SSH build adapter accepts only remote-non-gui scopes")
+        try:
+            provider_path = PM.require_provider(recipe, recipe_path)
+            payload = provider_path.read_bytes()
+            script = payload.decode("utf-8-sig").replace("\r\n", "\n")
+        except (PM.ProfileError, OSError, UnicodeError) as exc:
+            fail(f"invalid build provider: {exc}")
+        provider_sha256 = hashlib.sha256(payload).hexdigest()
+        if provider_sha256 != recipe["runner"]["expectedSha256"]:
+            fail("private provider changed before admission")
+        action_binding = {"scope": scope, "expectedArtifactCount": scope_contract["expectedArtifactCount"]}
+        if source_manifest is not None:
+            script = source_manifest.wrap(script)
+            action_binding["sourceManifest"] = source_manifest.receipt()
+    else:
+        if source_manifest is not None:
+            fail("source manifests apply to build providers")
+        script = guest_script.contents
+        action_binding = {**guest_script.receipt_action(), "expectedArtifactCount": 0}
+    action_binding.update(recipeId=recipe["recipeId"], recipeSha256=recipe_sha256, providerSha256=provider_sha256)
     run_id = (
         host_queue_context["runId"]
         if host_queue_context is not None
@@ -871,38 +1156,40 @@ def build(
     host_queue_claim: dict[str, Any] | None = None
     host_queue_release: dict[str, Any] | None = None
     pending_error: BaseException | None = None
+    claim_attempted = False
+    action_dispatched = False
     try:
         host_queue_claim = (
             claim_local_queue(profile, run_id)
             if owns_host_queue
             else host_queue_context["claim"]
         )
-        client = connect_with_key(profile)
+        client = connected_client if connected_client is not None else connect_with_key(profile)
+        claim_attempted = True
         queue_claim = claim_queue(client, profile, run_id)
         issued_monotonic = time.monotonic()
         before = preflight(client, profile)
-        receipt = make_receipt(
-            profile,
-            run_id,
-            before,
-            action_binding={
-                "scope": scope,
-                "recipeId": recipe["recipeId"],
-                "recipeSha256": recipe_sha256,
-                "providerSha256": provider_sha256,
-                "expectedArtifactCount": scope_contract["expectedArtifactCount"],
-            },
-        )
+        receipt = make_receipt(profile, run_id, before, action_binding=action_binding)
         age = time.monotonic() - issued_monotonic
         if age > profile["receipt"]["max_age_seconds"]:
             fail("preflight receipt became stale before admission")
         print("==> ADMIT fresh exact receipt")
         print(json.dumps(receipt, ensure_ascii=False, indent=2))
         command_seconds = profile["timeouts"]["command_seconds"]
-        command = (
-            f"timeout --signal=TERM --kill-after=30s {command_seconds}s "
-            f"bash -s -- {shlex.quote(scope)}"
+        bash_command = f"bash -s -- {shlex.quote(scope)}"
+        if guest_script is not None:
+            command_seconds = guest_script.timeout_seconds
+            bash_command = (
+                "env -u BASH_ENV bash --noprofile --norc -e -o pipefail -c "
+                f"{shlex.quote(GUEST_SHELL_COMMAND)} build-client {action_binding['scriptSha256']}"
+            )
+            for path, checksum in guest_script.artifacts:
+                bash_command += f" {shlex.quote(path)} {checksum}"
+        command = locked_queue_command(
+            profile, owned_queue_check(run_id)
+            + f"exec timeout --signal=TERM --kill-after=30s {command_seconds}s {bash_command}",
         )
+        action_dispatched = True
         action = run_remote(
             client,
             command,
@@ -911,19 +1198,28 @@ def build(
             emit=True,
         )
         if action.exit_code in (124, 137) and not action.timed_out:
-            action = CommandResult(
-                action.exit_code, True, action.stdout, action.stderr
-            )
-        try:
-            readback = preflight(client, profile)
-        except SystemExit as exc:
-            readback_error = str(exc)
+            action = replace(action, timed_out=True, exit_status_received=action.terminal_observed)
+        if action.terminal_observed:
+            try:
+                readback = preflight(client, profile)
+            except SystemExit as exc:
+                readback_error = str(exc)
+        else:
+            readback_error = "remote action exit status was not observed"
     except BaseException as exc:
         pending_error = exc
     finally:
-        if queue_claim is not None and client is not None:
+        action_unconfirmed = (
+            action_dispatched and (action is None or not action.terminal_observed)
+        )
+        if action_unconfirmed:
+            queue_release = {"released": False, "state": "action-unconfirmed", "owner": run_id}
+        elif claim_attempted and client is not None:
             try:
-                queue_release = release_queue(client, profile, run_id)
+                if queue_claim is None:
+                    queue_release = release_queue(client, profile, run_id, cancel_claim=True)
+                else:
+                    queue_release = release_queue(client, profile, run_id)
             except BaseException as exc:
                 queue_release = {
                     "released": False,
@@ -931,8 +1227,18 @@ def build(
                     "timedOut": None,
                     "error": str(exc),
                 }
-        if client is not None:
-            client.close()
+        if queue_release is not None and not queue_release["released"] and not queue_release.get("ownerMismatch"):
+            if host_queue_context is not None:
+                host_queue_context["remoteQueueRecoveryRequired"] = True
+            print(
+                f"ERROR: remote queue requires owner-safe recovery; queue-recover --run-id {run_id}",
+                file=sys.stderr,
+            )
+        if client is not None and connected_client is None:
+            try:
+                client.close()
+            except BaseException as exc:
+                pending_error = pending_error or exc
         if host_queue_claim is not None and owns_host_queue:
             host_queue_release = release_local_queue(profile, run_id)
         elif host_queue_claim is not None:
@@ -943,11 +1249,6 @@ def build(
             }
 
     if pending_error is not None:
-        if queue_release is not None and not queue_release["released"]:
-            print(
-                "ERROR: queue release also failed; manual owner-safe recovery is required",
-                file=sys.stderr,
-            )
         if host_queue_release is not None and not host_queue_release["released"]:
             print(
                 "ERROR: host queue release failed; manual owner-safe recovery is required",
@@ -967,8 +1268,14 @@ def build(
         readback is not None and before["identity"] == readback["identity"]
     )
     artifacts = parse_artifact_readbacks(action.stdout)
-    expected_artifact_count = scope_contract["expectedArtifactCount"]
-    artifact_evidence_ok = len(artifacts) >= expected_artifact_count
+    expected_artifact_count = action_binding["expectedArtifactCount"]
+    artifact_evidence_ok = guest_script is not None or (
+        len(artifacts) == expected_artifact_count
+        and len({artifact["path"] for artifact in artifacts if artifact["size"] > 0}) == expected_artifact_count
+    )
+    source_evidence_ok = source_manifest is None or (
+        f"==> SOURCE_MANIFEST_READBACK sha256={source_manifest.sha256()}" in action.stdout.splitlines()
+    )
     audit = {
         "runId": run_id,
         "profile": profile["profile_name"],
@@ -983,13 +1290,14 @@ def build(
         "hostQueueRelease": host_queue_release,
         "receiptSha256": receipt["receiptSha256"],
         "action": {
-            "scope": scope,
+            **action_binding,
             "ok": action.ok,
             "exitCode": action.exit_code,
             "timedOut": action.timed_out,
             "artifactReadback": artifacts,
             "expectedArtifactCount": expected_artifact_count,
             "artifactEvidenceOk": artifact_evidence_ok,
+            "sourceEvidenceOk": source_evidence_ok,
         },
         "readback": {
             "ok": readback is not None,
@@ -1002,6 +1310,7 @@ def build(
             if action.ok
             and identity_exact
             and artifact_evidence_ok
+            and source_evidence_ok
             and queue_release is not None
             and queue_release["released"]
             and host_queue_release is not None
@@ -1015,6 +1324,8 @@ def build(
         return action.exit_code or 1
     if not identity_exact:
         fail("post-action identity readback is missing or does not match the receipt")
+    if not source_evidence_ok:
+        fail("required source manifest readback is missing")
     if not artifact_evidence_ok:
         fail("required artifact hash/metadata readback is missing")
     if queue_release is None or not queue_release["released"]:
@@ -1035,8 +1346,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     subparsers.add_parser("profile-check", help="validate the Profile without network access")
     subparsers.add_parser("setup", help="install the project-specific SSH key")
     subparsers.add_parser("check", help="run the five read-only first-contact gates")
+    recovery = subparsers.add_parser("queue-recover", help="recover a guest queue by its exact prior owner")
+    recovery.add_argument("--run-id", required=True)
     build_parser = subparsers.add_parser("build", help="run the six-gate remote action")
     build_parser.add_argument("scope", help="exact non-GUI scope declared by the selected recipe")
+    build_parser.add_argument("--source-manifest", type=Path)
     return parser.parse_args(argv)
 
 
@@ -1067,7 +1381,10 @@ def main(argv: list[str] | None = None) -> int:
         return setup(profile)
     if args.command == "check":
         return check(profile, profile_path)
-    return build(profile, selection.recipe, selection.recipe_path, args.scope)
+    if args.command == "queue-recover":
+        return recover_queue(profile, profile_path, args.run_id)
+    manifest = load_source_manifest(args.source_manifest) if args.source_manifest else None
+    return build(profile, selection.recipe, selection.recipe_path, args.scope, source_manifest=manifest)
 
 
 if __name__ == "__main__":

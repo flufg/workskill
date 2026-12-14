@@ -45,13 +45,19 @@ cleanup follows:
 6. action, artifact/target readback, identity readback, audit, then queue release.
 
 The host claim covers VM start, SSH readiness, the remote exclusive lock, action,
-readback, and restoration of the original power state. Never infer that an old
-claim is safe to delete, steal another owner, or release a mismatched run ID.
+readback, and any power restoration. The guest uses Linux `flock` to serialize
+owned commands with queue release. When the remote exit status is unknown, retain
+the guest claim and use `remote-client.py queue-recover --run-id <prior-run-id>`
+after confirming the operation is inactive. Recovery checks identity and the
+exact owner. Claims created before the execution-lock protocol need manual
+owner verification. For intended supervised background processes, arrange for
+the detached child to close inherited lock descriptor 9 at handoff.
 
 If `vmrun` reports stopped while the selected SSH endpoint is reachable, treat the
 Windows execution context as ambiguous and perform no power action. If a stopped
-VM must be started for an admitted action, use `nogui`; soft-stop it only when this
-run started it. Never use a hard fallback.
+VM must be started for an admitted action, use `nogui`. Continuing tasks may
+retain the VM and release both queues between operations. Soft-stop during
+closeout only after matching the recorded startup boot hash.
 
 ## Receipts and copies
 

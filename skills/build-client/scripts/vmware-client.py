@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Operate the Linux build VM through a paired VMware/SSH Profile contract."""
+"""Operate the Linux debug VM through a paired VMware/SSH Profile contract."""
 
 from __future__ import annotations
 
@@ -184,12 +184,9 @@ def load_vmware_profile(path: Path) -> dict[str, Any]:
 
 def vmx_identity(profile: dict[str, Any]) -> dict[str, Any]:
     vmrun_path = Path(profile["vmrun_path"])
-    workstation_gui_path = Path(profile["workstation_gui_path"])
     vmx_path = Path(profile["vm"]["vmx_path"])
     if not vmrun_path.is_file():
         fail(f"vmrun executable not found: {vmrun_path}")
-    if not workstation_gui_path.is_file():
-        fail(f"VMware Workstation GUI executable not found: {workstation_gui_path}")
     if not vmx_path.is_file():
         fail(f"VMX file not found: {vmx_path}")
     actual = parse_vmx(vmx_path)
@@ -339,11 +336,11 @@ def wait_for_power(profile: dict[str, Any], running: bool) -> dict[str, Any]:
         time.sleep(2)
 
 
-def start_vm(profile: dict[str, Any]) -> dict[str, Any]:
-    before = power_status(profile)
-    if not before["running"]:
-        run_vmrun(profile, "start", profile["vm"]["vmx_path"], "nogui")
-    return wait_for_power(profile, True)
+def request_vm_start(profile: dict[str, Any]) -> bool:
+    if power_status(profile)["running"]:
+        return False
+    run_vmrun(profile, "start", profile["vm"]["vmx_path"], "nogui")
+    return True
 
 
 def stop_vm_soft(profile: dict[str, Any]) -> dict[str, Any]:
@@ -353,22 +350,31 @@ def stop_vm_soft(profile: dict[str, Any]) -> dict[str, Any]:
     return wait_for_power(profile, False)
 
 
-def wait_for_ssh(ssh: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:
+def open_ready_ssh(ssh: dict[str, Any], timeout_seconds: int) -> tuple[Any, dict[str, Any]]:
     deadline = time.monotonic() + timeout_seconds
     last_error = "SSH not attempted"
     while True:
         client = None
+        ready = False
         try:
             client = RC.connect_with_key(ssh)
-            return RC.preflight(client, ssh)
+            inventory = RC.preflight(client, ssh)
+            ready = True
+            return client, inventory
         except SystemExit as exc:
             last_error = str(exc)
         finally:
-            if client is not None:
+            if client is not None and not ready:
                 client.close()
         if time.monotonic() >= deadline:
             fail(f"SSH readiness timed out: {last_error}")
         time.sleep(2)
+
+
+def wait_for_ssh(ssh: dict[str, Any], timeout_seconds: int) -> dict[str, Any]:
+    client, inventory = open_ready_ssh(ssh, timeout_seconds)
+    client.close()
+    return inventory
 
 
 def pin_machine_identity(
@@ -392,7 +398,13 @@ def power_action(
     vmware_path: Path,
     ssh: dict[str, Any],
     ssh_path: Path,
+    *,
+    expected_boot_id_sha256: str | None = None,
 ) -> int:
+    if expected_boot_id_sha256 is not None and (
+        action != "stop" or not re.fullmatch(r"[0-9a-f]{64}", expected_boot_id_sha256)
+    ):
+        fail("--expected-boot-id-sha256 requires vm-stop and a 64-digit lowercase SHA-256")
     status = paired_status(vmware, vmware_path, ssh, ssh_path)
     if not status["selectedProfileReady"]:
         print(json.dumps(status, ensure_ascii=False, indent=2))
@@ -403,20 +415,34 @@ def power_action(
     before: dict[str, Any] | None = None
     after: dict[str, Any] | None = None
     pending: BaseException | None = None
+    cleanup_error: BaseException | None = None
+    started = False
+    observed_boot_id_sha256: str | None = None
     try:
         vmx_identity(vmware)
         before = power_status(vmware)
         require_power_context_consistency(before, ssh)
         if action == "start":
-            after = start_vm(vmware)
-            wait_for_ssh(ssh, vmware["timeouts"]["ssh_ready_seconds"])
+            started = request_vm_start(vmware)
+            after = wait_for_power(vmware, True)
+            ssh_readback = wait_for_ssh(ssh, vmware["timeouts"]["ssh_ready_seconds"])
+            observed_boot_id_sha256 = ssh_readback["identity"]["bootIdSha256"]
         elif action == "stop":
-            after = stop_vm_soft(vmware)
+            if expected_boot_id_sha256 is not None and not before["running"]:
+                after = before
+            else:
+                if expected_boot_id_sha256 is not None:
+                    ssh_readback = wait_for_ssh(ssh, vmware["timeouts"]["ssh_ready_seconds"])
+                    observed_boot_id_sha256 = ssh_readback["identity"]["bootIdSha256"]
+                    if observed_boot_id_sha256 != expected_boot_id_sha256:
+                        fail("VM boot identity does not match the task's startup; no shutdown issued")
+                after = stop_vm_soft(vmware)
         elif action == "restart":
             if not before["running"]:
                 fail("soft restart requires the VM to be running")
             stop_vm_soft(vmware)
-            start_vm(vmware)
+            request_vm_start(vmware)
+            wait_for_power(vmware, True)
             wait_for_ssh(ssh, vmware["timeouts"]["ssh_ready_seconds"])
             after = power_status(vmware)
         else:
@@ -425,6 +451,11 @@ def power_action(
     except BaseException as exc:
         pending = exc
     finally:
+        if started and pending is not None:
+            try:
+                after = stop_vm_soft(vmware)
+            except BaseException as exc:
+                cleanup_error = exc
         release = RC.release_local_queue(vmware, run_id)
     audit = {
         "runId": run_id,
@@ -434,9 +465,15 @@ def power_action(
         "queueRelease": release,
         "before": before,
         "after": after,
+        "startedForAction": started,
+        "startedBootIdSha256": observed_boot_id_sha256 if started and pending is None else None,
+        "expectedBootIdSha256": expected_boot_id_sha256,
+        "observedBootIdSha256": observed_boot_id_sha256,
+        "cleanupError": str(cleanup_error) if cleanup_error else None,
         "hardPowerFallbackUsed": False,
         "terminalState": "PASS" if pending is None and release.get("released") else "FAIL",
     }
+    audit["receiptSha256"] = RC.canonical_sha256(audit)
     print(json.dumps(audit, ensure_ascii=False, indent=2))
     if pending is not None:
         raise pending
@@ -474,8 +511,8 @@ def initialize(
         initial_power = power_status(vmware)
         require_power_context_consistency(initial_power, ssh)
         if not initial_power["running"]:
-            start_vm(vmware)
-            started_for_initialization = True
+            started_for_initialization = request_vm_start(vmware)
+            wait_for_power(vmware, True)
         ssh_readback = wait_for_ssh(ssh, vmware["timeouts"]["ssh_ready_seconds"])
         observed_machine_id = ssh_readback["identity"]["machineIdSha256"]
         expected = ssh["identity"].get("expected_machine_id_sha256", "")
@@ -567,68 +604,111 @@ def build_lifecycle(
     ssh_path: Path,
     recipe: dict[str, Any],
     recipe_path: Path,
+    *,
+    keep_running: bool = False,
+    guest_script: RC.GuestScript | None = None,
+    source_manifest: RC.SourceManifest | None = None,
 ) -> int:
+    if guest_script is None:
+        if scope not in recipe.get("scopes", {}):
+            fail(f"scope '{scope}' is not declared by the selected build recipe")
+        try:
+            PM.require_provider(recipe, recipe_path)
+        except PM.ProfileError as exc:
+            fail(f"invalid build provider reference: {exc}")
     status = paired_status(vmware, vmware_path, ssh, ssh_path)
     if not status["selectedProfileReady"]:
         print(json.dumps(status, ensure_ascii=False, indent=2))
         return 2
     run_id = str(uuid.uuid4())
     claim = RC.claim_local_queue(vmware, run_id)
+    queue_context = {"runId": run_id, "claim": claim}
     initial_power: dict[str, Any] | None = None
     final_power: dict[str, Any] | None = None
     started_for_build = False
+    started_boot_id_sha256: str | None = None
+    retain_for_task = False
     build_exit_code: int | None = None
     pending: BaseException | None = None
     cleanup_error: BaseException | None = None
     release: dict[str, Any] | None = None
+    ready_client: Any | None = None
     try:
         vmx_identity(vmware)
         initial_power = power_status(vmware)
-        require_power_context_consistency(initial_power, ssh)
         if not initial_power["running"]:
-            start_vm(vmware)
-            started_for_build = True
-        wait_for_ssh(ssh, vmware["timeouts"]["ssh_ready_seconds"])
+            require_power_context_consistency(initial_power, ssh)
+            started_for_build = request_vm_start(vmware)
+            wait_for_power(vmware, True)
+            ready_client, ssh_readback = open_ready_ssh(ssh, vmware["timeouts"]["ssh_ready_seconds"])
+            if started_for_build:
+                started_boot_id_sha256 = ssh_readback["identity"]["bootIdSha256"]
+                if keep_running and started_boot_id_sha256 is None:
+                    fail("cannot retain a VM without a verified boot identity for task closeout")
+        retain_for_task = keep_running and started_for_build
         build_exit_code = RC.build(
             ssh,
             recipe,
             recipe_path,
             scope,
-            host_queue_context={"runId": run_id, "claim": claim},
+            host_queue_context=queue_context,
+            guest_script=guest_script,
+            connected_client=ready_client,
+            source_manifest=source_manifest,
         )
     except BaseException as exc:
         pending = exc
     finally:
-        if started_for_build:
+        recovery_required = bool(queue_context.get("remoteQueueRecoveryRequired"))
+        retain_for_recovery = started_for_build and recovery_required
+        if ready_client is not None:
+            try:
+                ready_client.close()
+            except BaseException as exc:
+                cleanup_error = exc
+        if started_for_build and not retain_for_task and not retain_for_recovery:
             try:
                 stop_vm_soft(vmware)
             except BaseException as exc:
-                cleanup_error = exc
+                cleanup_error = cleanup_error or exc
         try:
             final_power = power_status(vmware)
         except BaseException as exc:
             cleanup_error = cleanup_error or exc
         release = RC.release_local_queue(vmware, run_id)
 
-    expected_final_running = bool(initial_power and initial_power["running"])
-    state_restored = bool(
-        final_power and final_power["running"] == expected_final_running
+    expected_final_running = None
+    state_restored = False
+    if initial_power is not None:
+        expected_final_running = initial_power["running"] or retain_for_task or retain_for_recovery
+        state_restored = (
+            final_power is not None and final_power["running"] == initial_power["running"]
+        )
+    power_readback_ok = (
+        expected_final_running is not None
+        and final_power is not None
+        and final_power["running"] == expected_final_running
     )
     successful = (
         pending is None
         and cleanup_error is None
         and build_exit_code == 0
-        and state_restored
+        and power_readback_ok
         and bool(release and release.get("released"))
     )
     audit = {
         "runId": run_id,
-        "action": "vm-build",
+        "action": "vm-run" if guest_script is not None else "vm-build",
         "scope": scope,
-        "buildExitCode": build_exit_code,
         "initialPower": initial_power,
         "finalPower": final_power,
-        "startedForBuild": started_for_build,
+        "startedBootIdSha256": started_boot_id_sha256,
+        "keepRunningRequested": keep_running,
+        "leftRunningForTask": retain_for_task and power_readback_ok,
+        "leftRunningForRecovery": retain_for_recovery and power_readback_ok,
+        "remoteQueueRecoveryRequired": recovery_required,
+        "expectedFinalRunning": expected_final_running,
+        "powerReadbackOk": power_readback_ok,
         "restoredOriginalPowerState": state_restored,
         "hardPowerFallbackUsed": False,
         "queueClaim": claim,
@@ -637,8 +717,14 @@ def build_lifecycle(
         "cleanupError": str(cleanup_error) if cleanup_error else None,
         "terminalState": "PASS" if successful else "FAIL",
     }
+    if guest_script is None:
+        audit.update(buildExitCode=build_exit_code, startedForBuild=started_for_build)
+        audit_marker = "VM_BUILD_LIFECYCLE_AUDIT"
+    else:
+        audit.update(commandExitCode=build_exit_code, startedForAction=started_for_build)
+        audit_marker = "VM_RUN_LIFECYCLE_AUDIT"
     audit["receiptSha256"] = RC.canonical_sha256(audit)
-    print("==> VM_BUILD_LIFECYCLE_AUDIT")
+    print(f"==> {audit_marker}")
     print(json.dumps(audit, ensure_ascii=False, indent=2))
     if pending is not None:
         raise pending
@@ -664,12 +750,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     init_parser.add_argument("--pin-machine-id", action="store_true")
     subparsers.add_parser("vm-start", help="start the VM and wait for pinned SSH identity")
-    subparsers.add_parser("vm-stop", help="soft-stop the VM; never use a hard fallback")
+    stop = subparsers.add_parser("vm-stop", help="soft-stop the VM")
+    stop.add_argument("--expected-boot-id-sha256")
     subparsers.add_parser("vm-restart", help="soft-stop, start, and verify SSH identity")
     build_parser = subparsers.add_parser(
         "vm-build", help="hold the host queue across power, SSH build, and restoration"
     )
     build_parser.add_argument("scope", help="exact non-GUI scope declared by the selected recipe")
+    build_parser.add_argument("--source-manifest", type=Path)
+    build_parser.add_argument("--keep-running", action="store_true")
+    run = subparsers.add_parser("vm-run", help="execute a bounded non-interactive guest script over SSH")
+    run.add_argument("--script", type=Path, required=True)
+    run.add_argument("--expect-artifact", action="append", default=[])
+    run.add_argument("--timeout-seconds", type=int)
+    run.add_argument("--keep-running", action="store_true")
     subparsers.add_parser("queue-status", help="read the host lifecycle queue owner")
     return parser.parse_args(argv)
 
@@ -689,42 +783,45 @@ def main(argv: list[str] | None = None) -> int:
     vmware_path = selection.environment_path
     ssh_path = selection.environment_path
     vmware = load_vmware_profile(vmware_path)
-    ssh = RC.load_profile(ssh_path)
-    status = paired_status(vmware, vmware_path, ssh, ssh_path)
-    provider_path = PM.require_provider(selection.recipe, selection.recipe_path)
-    status["recipe"] = selection.recipe["recipeId"]
-    status["recipeSha256"] = PM.canonical_sha256(selection.recipe)
-    status["providerSha256"] = hashlib.sha256(provider_path.read_bytes()).hexdigest()
-    status["scopes"] = selection.recipe["scopes"]
-    if args.command == "profile-check":
-        print(json.dumps(status, ensure_ascii=False, indent=2))
-        return 0 if status["selectedProfileReady"] else 2
     if args.command == "queue-status":
         print(json.dumps(RC.local_queue_status(vmware), ensure_ascii=False, indent=2))
         return 0
-    if args.command == "vm-status":
+    ssh = RC.load_profile(ssh_path)
+    if args.command == "vm-run":
+        maximum = ssh["timeouts"]["command_seconds"]
+        timeout = args.timeout_seconds if args.timeout_seconds is not None else min(120, maximum)
+        script = RC.load_guest_script(args.script, timeout, maximum, tuple(args.expect_artifact))
+        return build_lifecycle(
+            "guest-script", vmware, vmware_path, ssh, ssh_path, selection.recipe, selection.recipe_path,
+            keep_running=args.keep_running, guest_script=script,
+        )
+    if args.command == "vm-build":
+        manifest = RC.load_source_manifest(args.source_manifest) if args.source_manifest else None
+        return build_lifecycle(
+            args.scope, vmware, vmware_path, ssh, ssh_path, selection.recipe, selection.recipe_path,
+            keep_running=args.keep_running, source_manifest=manifest,
+        )
+    if args.command in {"profile-check", "vm-status"}:
+        status = paired_status(vmware, vmware_path, ssh, ssh_path)
+        provider_path = PM.require_provider(selection.recipe, selection.recipe_path)
+        status["recipe"] = selection.recipe["recipeId"]
+        status["recipeSha256"] = PM.canonical_sha256(selection.recipe)
+        status["providerSha256"] = hashlib.sha256(provider_path.read_bytes()).hexdigest()
+        status["scopes"] = selection.recipe["scopes"]
+        if args.command == "profile-check":
+            print(json.dumps(status, ensure_ascii=False, indent=2))
+            return 0 if status["selectedProfileReady"] else 2
         power = power_status(vmware)
-        output = {
-            **status,
-            "power": power,
-            "executionContext": require_power_context_consistency(power, ssh),
-        }
-        print(json.dumps(output, ensure_ascii=False, indent=2))
+        status["power"] = power
+        status["executionContext"] = require_power_context_consistency(power, ssh)
+        print(json.dumps(status, ensure_ascii=False, indent=2))
         return 0 if status["initializationReady"] else 2
     if args.command == "vm-init":
         return initialize(vmware, vmware_path, ssh, ssh_path, args.pin_machine_id)
-    if args.command == "vm-build":
-        return build_lifecycle(
-            args.scope,
-            vmware,
-            vmware_path,
-            ssh,
-            ssh_path,
-            selection.recipe,
-            selection.recipe_path,
-        )
-    action = args.command.removeprefix("vm-")
-    return power_action(action, vmware, vmware_path, ssh, ssh_path)
+    return power_action(
+        args.command.removeprefix("vm-"), vmware, vmware_path, ssh, ssh_path,
+        expected_boot_id_sha256=getattr(args, "expected_boot_id_sha256", None),
+    )
 
 
 if __name__ == "__main__":

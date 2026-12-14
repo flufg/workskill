@@ -47,6 +47,19 @@ readbacks fails.
 The fictional `assets/providers/remote-build.sh` demonstrates the protocol.
 Replace it in a private candidate directory before using the Profile.
 
+## Source and test binding
+
+`vm-build --source-manifest` accepts UTF-8 JSON with a `files` array and optional
+`candidateCommit`. Each file entry contains its absolute guest `path` and
+`sha256`. Use `null` for a deleted path. The provider should build from the
+listed inputs and ensure any prepared workspace consumes the same content.
+The adapter checks the declared files before and after provider execution and
+records the manifest hash in its action binding.
+
+For functional testing, pass the artifact's exact path and SHA-256 to
+`vm-run --expect-artifact PATH=SHA-256`. The test script should use that binary.
+The adapter verifies it under the guest execution lock before and after the test.
+
 ## Change invalidation
 
 The recipe and provider are hashed for the run. Any change to the Profile, recipe,

@@ -1,7 +1,7 @@
 interface:
   display_name: "构建与测试 Linux 客户端"
-  short_description: "发现或配置 Profile，安全构建并测试 VMware 中的 Linux 客户端"
-  default_prompt: "Use $build-client to resolve or configure the environment Profile, then perform only my explicitly requested VM power, build, or test action with identity, queue, receipt, artifact, and power-state evidence."
+  short_description: "调试一下，使用已配置的调试机构建 Linux 客户端并验证本次改动"
+  default_prompt: "用 $build-client 调试一下，按本次改动选择已声明的构建范围，并验证相关功能。"
 
 policy:
-  allow_implicit_invocation: false
+  allow_implicit_invocation: true

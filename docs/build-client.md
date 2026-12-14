@@ -1,8 +1,8 @@
 # Build client
 
-`build-client` safely operates a Linux build guest through a paired local VMware
-Workstation controller and SSH connection. It is explicit-only: discussion, code
-changes, or stale artifacts do not start a build or test.
+`build-client` operates a Linux debug VM through a paired local VMware Workstation
+controller and SSH connection. Say “调试一下” in an active Linux-client task to
+request targeted builds and functional verification of the current change.
 
 ```mermaid
 flowchart LR
@@ -18,7 +18,7 @@ flowchart LR
     F -->|verified| Q[Claim host and remote queues]
     Q --> B[Run one private recipe scope]
     B --> E[Artifact and identity readback]
-    E --> O[Restore original power state and release queues]
+    E --> O[Release queues and verify expected power state]
 ```
 
 The public package contains the admission rules, Profile manager, VMware/SSH
@@ -40,7 +40,7 @@ the workflow; it is not automatically saved as another environment.
 
 Build scope names and expected artifact counts come from the private recipe. The
 provider emits SHA-256 artifact readbacks while the public adapter owns bounded
-execution, target identity, queue ownership, receipts, and restoration of the
-original VM power state.
+SSH execution, source and test-artifact binding, target identity, queue ownership,
+and guarded power restoration.
 
 See the installable package at [`skills/build-client`](../skills/build-client/).
