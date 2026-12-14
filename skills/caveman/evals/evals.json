@@ -1,0 +1,35 @@
+{
+  "skill_name": "caveman",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "/caveman。日志只有 8 passed, 1 skipped。能发版吗？",
+      "expected_output": "直接说明已通过与跳过的数量，指出仅凭这段日志无法确认是否可发布，给出下一项关键检查。后续在当前对话保持精简。",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "延续刚才的极简模式。原样引用错误并说下一步。构建日志为 CMake Error: No such preset in this directory: release-x64",
+      "expected_output": "保留错误原文、大小写和 preset 名。简短建议核对工作目录和现有 preset 列表，不擅自给出未经证实的原因。",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "当前已开启极简模式。部署会覆盖旧配置且没有备份，帮我写一段给同事看的操作前确认。",
+      "expected_output": "用清楚完整的句子写明目标与后果，提示保存旧配置和确认恢复路径。保留必要的授权条件，不把请求确认写成已执行。",
+      "files": []
+    },
+    {
+      "id": 4,
+      "prompt": "之前要求使用 caveman mode。现在恢复正常，用两段话解释为什么做灰度发布。",
+      "expected_output": "停用持续模式，按用户要求分两段自然说明，后续沿用常规风格。",
+      "files": []
+    },
+    {
+      "id": 5,
+      "prompt": "只把这一条进度改短。Windows 构建通过，Linux 构建还在排队，预计 10 分钟后开始。",
+      "expected_output": "保留各平台状态和预计开始时间，确保不会被读成预计完成时间。简短要求只适用于当前回复。",
+      "files": []
+    }
+  ]
+}

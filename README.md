@@ -11,7 +11,9 @@ Reusable Codex skills for engineering workflows and structured discussions.
 - [`linux-client-newmodule-implementer`](skills/linux-client-newmodule-implementer/) — implement a new Linux client module from an approved design using the target repository’s build and deployment conventions.
 - [`linux-client-mod-modifier`](skills/linux-client-mod-modifier/) — change an existing Linux client module with targeted verification of compatibility and behavior.
 - [`linux-client-test-engineer`](skills/linux-client-test-engineer/) — develop and run reproducible module-level unit, stress, and performance tests.
+- [`code-review`](skills/code-review/) — check changes against requirements and design decisions, trace findings to code, and prioritize them by impact.
 - [`code-walkthrough`](skills/code-walkthrough/) — explain a specific change interactively by following its actual call paths through the source.
+- [`caveman`](skills/caveman/) — give concise technical replies while preserving exact commands, error messages, and decisions that need confirmation.
 - [`inner-knights-roundtable`](skills/inner-knights-roundtable/) — explore a question through contrasting perspectives, round summaries, and a final map of the discussion.
 
 ## Install a skill
@@ -34,6 +36,10 @@ Each skill documents its own environment boundary:
 - `build-client` discovers saved environment Profiles, asks before persisting a
   newly supplied environment, and treats identity drift as a hard stop rather
   than silently replacing the binding.
+- `code-review` uses the documents, task context, and change range you provide.
+  It reports findings in the conversation by default and leaves the code and PR untouched.
+- `caveman` keeps brief replies scoped to the current conversation. Say
+  `normal mode` to switch back, or ask for a short answer just once.
 - `inner-knights-roundtable` keeps optional preferences in a Git-ignored local
   directory. The moderator can run the discussion with a single agent.
 
