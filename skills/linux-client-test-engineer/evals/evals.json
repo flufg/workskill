@@ -1,0 +1,26 @@
+{
+  "skill_name": "linux-client-test-engineer",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "给刚实现的 Linux telemetry daemon 补齐单元测试。它使用 Unix socket、工作线程、配置热加载和 SIGTERM 优雅退出，项目是 CMake + GoogleTest。",
+      "expected_output": "复用 CMake/GoogleTest，设计临时 socket、fake clock/系统调用边界和确定性线程同步；覆盖协议、错误注入、配置回滚、并发停止与资源清理；运行 CTest、覆盖率和适用 Sanitizer，并报告真实结果。",
+      "files": [],
+      "expectations": []
+    },
+    {
+      "id": 2,
+      "prompt": "对本地隔离环境中的 agent IPC 模块做压力和性能测试，目标是确认每秒 5 万事件时 p99 小于 20ms，并找出最大容量。",
+      "expected_output": "定义代表性 payload、开闭环模型、预热和阶梯负载；采集吞吐、p99、错误、CPU、RSS、FD、队列与丢事件；设置资源上限和停止条件，校准压测端，输出基线、容量拐点、原始数据和复现命令。",
+      "files": [],
+      "expectations": []
+    },
+    {
+      "id": 3,
+      "prompt": "给 eBPF 进程事件采集模块补单测并做 24 小时长稳测试，测试目标机器是共享预发布环境。",
+      "expected_output": "拆分用户态协议/解码单测与需要特权的 BPF 集成测试；共享环境执行长稳前确认授权、负载上限、时段和停止条件；监控事件丢失、RSS/FD/线程/队列趋势和恢复，明确未执行项，不能把编译通过当作加载验证。",
+      "files": [],
+      "expectations": []
+    }
+  ]
+}

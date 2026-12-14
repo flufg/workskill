@@ -1,0 +1,4 @@
+interface:
+  display_name: "Linux 客户端模块修改"
+  short_description: "按需求或设计修改现有 Linux 客户端模块并验证"
+  default_prompt: "使用 $linux-client-mod-modifier 按需求修改现有 Linux 客户端模块并完成构建测试。"

@@ -1,0 +1,26 @@
+{
+  "skill_name": "linux-client-newmodule-implementer",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "按设计实现 Linux 端 telemetry-agent 守护进程：C++17、CMake、systemd，读取 /etc/acme/telemetry.yaml，通过 Unix socket 接收事件并批量上报，支持 SIGTERM 优雅退出，目标 Ubuntu 20.04 x86_64 和 aarch64。",
+      "expected_output": "识别发行版、架构、glibc、systemd、运行用户与目录权限约束；生成 daemon、构建、unit、配置样例和测试；处理 socket 权限、信号退出、批量失败和最小权限；完成可执行的构建验证。",
+      "files": [],
+      "expectations": []
+    },
+    {
+      "id": 2,
+      "prompt": "把设计文档中的进程行为采集做成 Linux eBPF 新模块，使用 libbpf CO-RE，用户态输出到现有消息队列；目标内核从 4.19 到 6.6。",
+      "expected_output": "拆分 BPF 程序与用户态加载器，检查 BTF/helper/attach 点兼容和 4.19 降级策略，处理 capabilities、verifier、事件丢失、detach 清理，并区分编译验证与特权加载验证。",
+      "files": [],
+      "expectations": []
+    },
+    {
+      "id": 3,
+      "prompt": "实现一个供第三方插件调用的 libpolicy.so，并提供 deb/rpm 打包，接口需要长期兼容。",
+      "expected_output": "采用稳定 C ABI、符号可见性与 SONAME/版本策略，明确内存所有权，支持 DESTDIR，设计安装升级卸载流程，并检查导出符号、动态依赖及包内容。",
+      "files": [],
+      "expectations": []
+    }
+  ]
+}

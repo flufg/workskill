@@ -53,6 +53,11 @@ Changes to access-channel rules, collection scripts, or customer-data handling
 must preserve the per-case authorization boundary and must not introduce a
 persistent customer environment registry.
 
+For the Linux client development skills and `code-walkthrough`, validate the
+skill metadata, bundled references, and any JSON evaluation cases. Use fictional
+requirements and fixtures. Keep real Feishu links, project documents, machine
+paths, and test evidence outside the repository.
+
 From `skills/build-client` run:
 
 ```bash
