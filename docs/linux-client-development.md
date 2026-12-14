@@ -9,6 +9,7 @@ a module, or a code change.
 | Scope a requirement | Use the source requirement and platform constraints. Carry the requirement IDs, module boundaries, and unresolved items into design. | [`linux-client-request-analyzer`](../skills/linux-client-request-analyzer/) |
 | Implement a new module | Use an approved design and the target repository. Hand off the implementation, build entry, and verification status. | [`linux-client-newmodule-implementer`](../skills/linux-client-newmodule-implementer/) |
 | Update an existing module | Use the change request and existing interfaces. Hand off the diff, compatibility impact, and regression evidence. | [`linux-client-mod-modifier`](../skills/linux-client-mod-modifier/) |
+| Review a change | Compare the change with the applicable requirements. Carry the findings, open questions, and scenarios needing runtime verification into testing. | [`code-review`](../skills/code-review/) |
 | Verify a module | Use the expected behavior and the module or candidate binary. Hand off runnable tests, results, and remaining gaps. | [`linux-client-test-engineer`](../skills/linux-client-test-engineer/) |
 | Walk through a change | Use a diff, commit range, or the current task. Trace the behavior through the actual code with the reader. | [`code-walkthrough`](../skills/code-walkthrough/) |
 
